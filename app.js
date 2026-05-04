@@ -78,6 +78,48 @@ async function unsubscribeFromPush() {
     }
 }
 
+function showToast(message, type = 'success') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+
+    const toast = document.createElement('div');
+    toast.textContent = message;
+    toast.style.cssText = `
+        padding: 12px 20px;
+        border-radius: 10px;
+        font-size: 14px;
+        font-family: system-ui, -apple-system, sans-serif;
+        color: #fff;
+        background: ${type === 'success' ? '#4caf50' : '#2196f3'};
+        opacity: 0;
+        transform: translateY(12px);
+        transition: opacity 0.25s ease, transform 0.25s ease;
+        pointer-events: none;
+        white-space: nowrap;
+        box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+    `;
+    container.appendChild(toast);
+
+    requestAnimationFrame(() => {
+        toast.style.opacity = '1';
+        toast.style.transform = 'translateY(0)';
+    });
+
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(12px)';
+        toast.addEventListener('transitionend', () => toast.remove());
+    }, 3000);
+}
+
+if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (event) => {
+        if (event.data?.type === 'reminder') {
+            showToast('Напоминание: ' + event.data.body, 'info');
+        }
+    });
+}
+
 async function loadContent(page) {
     try {
         const response = await fetch(`/content/${page}.html`);
@@ -127,7 +169,7 @@ function initNotes() {
                 <li class="note">
                     <div class="note-text">${note.text}</div>
                     ${reminderInfo}
-                    <button class="del" data-id="${note.id}" aria-label="Удалить">×</button>
+                    <button class="del" data-id="${note.id}" aria-label="Удалить">x</button>
                 </li>
             `;
         }).join('');
@@ -157,6 +199,8 @@ function initNotes() {
                 reminderTime: Number(reminderTimestamp)
             });
         }
+
+        showToast('Заметка добавлена');
     }
 
     addBtn.addEventListener('click', () => {

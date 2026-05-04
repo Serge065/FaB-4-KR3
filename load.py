@@ -12,7 +12,7 @@ for root, dirs, files in os.walk(ROOT_DIR):
     dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
 
     for file in files:
-        if not (file.endswith(".js") or file.endswith(".html") or file.endswith(".json")):
+        if not (file.endswith(".js") or file.endswith(".html") or file.endswith(".json") or file.endswith(".css")):
             continue
         if file in EXCLUDE_FILES:
             continue

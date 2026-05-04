@@ -6,6 +6,7 @@ const urlsToCache = [
     '/content/about.html',
     '/app.js',
     '/sw.js',
+    '/styles.css',
     '/manifest.json',
     '/icons/favicon-128x128.png',
     '/icons/favicon-48x48.png'
@@ -40,7 +41,6 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
         caches.match(request).then((cached) => {
             if (cached) return cached;
-
             return fetch(request).then((response) => {
                 if (!response || response.status !== 200 || response.type !== 'basic') {
                     return response;
@@ -58,7 +58,7 @@ self.addEventListener('fetch', (event) => {
 });
 
 self.addEventListener('push', (event) => {
-    let data = { title: 'Уведомление', body: '', reminderId: null };
+    let data = { title: 'Напоминание', body: '', reminderId: null };
     if (event.data) {
         try { data = event.data.json(); } catch {}
     }
@@ -75,7 +75,19 @@ self.addEventListener('push', (event) => {
         options.actions = [{ action: 'snooze', title: 'Отложить на 5 минут' }];
     }
 
-    event.waitUntil(self.registration.showNotification(data.title, options));
+    const notifyClients = self.clients.matchAll({ type: 'window' }).then((clients) => {
+        clients.forEach((client) => client.postMessage({
+            type: 'reminder',
+            body: data.body
+        }));
+    });
+
+    event.waitUntil(
+        Promise.all([
+            self.registration.showNotification(data.title, options),
+            notifyClients
+        ])
+    );
 });
 
 self.addEventListener('notificationclick', (event) => {
@@ -91,9 +103,7 @@ self.addEventListener('notificationclick', (event) => {
 
     event.waitUntil(
         clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-            if (clientList.length > 0) {
-                return clientList[0].focus();
-            }
+            if (clientList.length > 0) return clientList[0].focus();
             return clients.openWindow('/');
         })
     );
