@@ -1,7 +1,34 @@
 const contentDiv = document.getElementById('app-content');
 const homeBtn = document.getElementById('home-btn');
 const aboutBtn = document.getElementById('about-btn');
-const socket = io('http://localhost:3001');
+const statusIndicator = document.getElementById('status-indicator');
+
+let socket;
+let socketReady = false;
+const pendingReminders = [];
+
+function initSocket() {
+    if (socket) return;
+    socket = io();
+    socket.on('connect', () => {
+        socketReady = true;
+        while (pendingReminders.length > 0) {
+            socket.emit('newReminder', pendingReminders.shift());
+        }
+    });
+    socket.on('disconnect', () => {
+        socketReady = false;
+    });
+}
+
+function emitReminder(data) {
+    if (socketReady) {
+        socket.emit('newReminder', data);
+    } else {
+        pendingReminders.push(data);
+        if (!socket) initSocket();
+    }
+}
 
 function setActiveButton(activeId) {
     [homeBtn, aboutBtn].forEach(btn => btn.classList.remove('active'));
@@ -11,51 +38,43 @@ function setActiveButton(activeId) {
 function urlBase64ToUint8Array(base64String) {
     const padding = '='.repeat((4 - base64String.length % 4) % 4);
     const base64 = (base64String + padding)
-        .replace(/\-/g, '+')
+        .replace(/-/g, '+')
         .replace(/_/g, '/');
-
     const rawData = window.atob(base64);
     return Uint8Array.from([...rawData].map(char => char.charCodeAt(0)));
 }
 
 async function subscribeToPush() {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    const registration = await navigator.serviceWorker.ready;
+    let subscription = await registration.pushManager.getSubscription();
 
-    try {
-        const registration = await navigator.serviceWorker.ready;
-
-        const subscription = await registration.pushManager.subscribe({
+    if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
             userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array('ВАШ_VAPID_KEY')
+            applicationServerKey: urlBase64ToUint8Array('BL51kT_RaqK6MviHeRvrZtiiamw74FH8w516zKqIGMDzScfPJzM1Awo9asgSg6IJutGFGP-Lt7NUphfT68OWa_I')
         });
-
-        await fetch('http://localhost:3001/subscribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(subscription)
-        });
-
-        console.log('Push подписка отправлена');
-    } catch (err) {
-        console.error('Ошибка push:', err);
     }
+
+    const res = await fetch('/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(subscription)
+    });
+
+    return res.ok;
 }
 
 async function unsubscribeFromPush() {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-
     const registration = await navigator.serviceWorker.ready;
     const subscription = await registration.pushManager.getSubscription();
 
     if (subscription) {
-        await fetch('http://localhost:3001/unsubscribe', {
+        await fetch('/unsubscribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ endpoint: subscription.endpoint })
         });
-
         await subscription.unsubscribe();
-        console.log('Отписка выполнена');
     }
 }
 
@@ -64,13 +83,9 @@ async function loadContent(page) {
         const response = await fetch(`/content/${page}.html`);
         const html = await response.text();
         contentDiv.innerHTML = html;
-
-        if (page === 'home') {
-            initNotes();
-        }
-    } catch (err) {
-        contentDiv.innerHTML = `<p class="is-center text-error">Ошибка загрузки страницы</p>`;
-        console.error(err);
+        if (page === 'home') initNotes();
+    } catch {
+        contentDiv.innerHTML = '<p>Ошибка загрузки</p>';
     }
 }
 
@@ -87,159 +102,121 @@ aboutBtn.addEventListener('click', () => {
 loadContent('home');
 
 function initNotes() {
-    const form = document.getElementById('note-form');
-    const input = document.getElementById('note-input');
-
-    const reminderForm = document.getElementById('reminder-form');
+    const addBtn = document.getElementById('add-btn');
     const reminderText = document.getElementById('reminder-text');
     const reminderTime = document.getElementById('reminder-time');
-
     const list = document.getElementById('notes-list');
+    const enableBtn = document.getElementById('enable-push');
+    const disableBtn = document.getElementById('disable-push');
 
     function loadNotes() {
         const notes = JSON.parse(localStorage.getItem('notes') || '[]');
 
+        if (notes.length === 0) {
+            list.innerHTML = '<div class="empty-state">Заметок пока нет</div>';
+            return;
+        }
+
         list.innerHTML = notes.map(note => {
             let reminderInfo = '';
-
             if (note.reminder) {
                 const date = new Date(note.reminder);
-                reminderInfo = `<br><small>⏰ ${date.toLocaleString()}</small>`;
+                reminderInfo = `<div class="time">${date.toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>`;
             }
-
             return `
-                <li class="card" style="margin-bottom: 0.5rem; padding:0.5rem;">
-                    ${note.text}
+                <li class="note">
+                    <div class="note-text">${note.text}</div>
                     ${reminderInfo}
+                    <button class="del" data-id="${note.id}" aria-label="Удалить">×</button>
                 </li>
             `;
         }).join('');
+
+        list.querySelectorAll('.del').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const id = Number(btn.dataset.id);
+                let notes = JSON.parse(localStorage.getItem('notes') || '[]');
+                notes = notes.filter(n => n.id !== id);
+                localStorage.setItem('notes', JSON.stringify(notes));
+                loadNotes();
+            });
+        });
     }
 
-    function addNote(text, reminderTimestamp = null) {
+    function addNote(text, reminderTimestamp) {
         const notes = JSON.parse(localStorage.getItem('notes') || '[]');
-
-        const newNote = {
-            id: Date.now(),
-            text,
-            reminder: reminderTimestamp
-        };
-
-        notes.push(newNote);
+        const newNote = { id: Date.now(), text, reminder: reminderTimestamp };
+        notes.unshift(newNote);
         localStorage.setItem('notes', JSON.stringify(notes));
-
         loadNotes();
 
         if (reminderTimestamp) {
-            socket.emit('newReminder', {
+            emitReminder({
                 id: newNote.id,
                 text,
-                reminderTime: reminderTimestamp
-            });
-        } else {
-            socket.emit('newTask', {
-                text,
-                timestamp: Date.now()
+                reminderTime: Number(reminderTimestamp)
             });
         }
     }
 
-
-    form.addEventListener('submit', (e) => {
-        e.preventDefault();
-
-        const text = input.value.trim();
-        if (!text) return;
-
-        addNote(text);
-        input.value = '';
-    });
-
-    reminderForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-
+    addBtn.addEventListener('click', () => {
         const text = reminderText.value.trim();
         const datetime = reminderTime.value;
 
-        if (!text || !datetime) return;
+        if (!text || !datetime) {
+            if (!text) reminderText.focus();
+            else reminderTime.focus();
+            return;
+        }
 
         const timestamp = new Date(datetime).getTime();
-
-        if (timestamp <= Date.now()) {
-            alert('Дата должна быть в будущем');
+        if (timestamp <= Date.now() + 1000) {
+            reminderTime.focus();
             return;
         }
 
         addNote(text, timestamp);
-
         reminderText.value = '';
         reminderTime.value = '';
+        reminderText.focus();
     });
 
-
-    socket.off('taskAdded')
-    socket.on('taskAdded', (task) => {
-        const notification = document.createElement('div');
-        notification.textContent = `Новая задача: ${task.text}`;
-
-        notification.style.cssText = `
-            position: fixed;
-            top: 10px;
-            right: 10px;
-            background: #4285f4;
-            color: white;
-            padding: 1rem;
-            border-radius: 5px;
-            z-index: 1000;
-        `;
-
-        document.body.appendChild(notification);
-        setTimeout(() => notification.remove(), 3000);
+    reminderText.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') reminderTime.focus();
     });
-
 
     if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js')
-            .then(async (reg) => {
-                console.log('SW registered');
+        navigator.serviceWorker.register('/sw.js').then(async (reg) => {
+            await navigator.serviceWorker.ready;
 
-                const enableBtn = document.getElementById('enable-push');
-                const disableBtn = document.getElementById('disable-push');
+            const subscription = await reg.pushManager.getSubscription();
+            if (subscription) {
+                enableBtn.style.display = 'none';
+                disableBtn.style.display = '';
+            } else {
+                enableBtn.style.display = '';
+                disableBtn.style.display = 'none';
+            }
 
-                if (!enableBtn || !disableBtn) return;
+            enableBtn.addEventListener('click', async () => {
+                const permission = await Notification.requestPermission();
+                if (permission !== 'granted') return;
 
-                const subscription = await reg.pushManager.getSubscription();
-
-                if (subscription) {
+                const ok = await subscribeToPush();
+                if (ok) {
                     enableBtn.style.display = 'none';
-                    disableBtn.style.display = 'inline-block';
+                    disableBtn.style.display = '';
                 }
+            });
 
-                enableBtn.addEventListener('click', async () => {
-                    if (Notification.permission === 'denied') {
-                        alert('Разреши уведомления в браузере');
-                        return;
-                    }
-
-                    if (Notification.permission === 'default') {
-                        const permission = await Notification.requestPermission();
-                        if (permission !== 'granted') return;
-                    }
-
-                    await subscribeToPush();
-
-                    enableBtn.style.display = 'none';
-                    disableBtn.style.display = 'inline-block';
-                });
-
-                disableBtn.addEventListener('click', async () => {
-                    await unsubscribeFromPush();
-
-                    disableBtn.style.display = 'none';
-                    enableBtn.style.display = 'inline-block';
-                });
-            })
-            .catch(err => console.log('SW error:', err));
+            disableBtn.addEventListener('click', async () => {
+                await unsubscribeFromPush();
+                disableBtn.style.display = 'none';
+                enableBtn.style.display = '';
+            });
+        });
+    } else {
+        enableBtn.style.display = 'none';
     }
 
     loadNotes();
